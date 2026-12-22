@@ -1,0 +1,31 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAllowedUser() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in [
+          'amiitkumar.it@gmail.com',
+          'sumiitkumar.it@gmail.com'
+        ];
+    }
+
+    match /invoices/{invoiceId} {
+      allow read, create: if isAllowedUser();
+    }
+
+    match /counters/{counterId} {
+      allow read: if isAllowedUser() && counterId == 'invoice';
+      allow create: if isAllowedUser()
+        && counterId == 'invoice'
+        && request.resource.data.keys().hasOnly(['value'])
+        && request.resource.data.value == 1;
+      allow update: if isAllowedUser()
+        && counterId == 'invoice'
+        && request.resource.data.keys().hasOnly(['value'])
+        && request.resource.data.value == resource.data.value + 1;
+      allow delete: if false;
+    }
+  }
+}
