@@ -11,21 +11,95 @@ service cloud.firestore {
         ];
     }
 
+    function recentlyAuthenticated() {
+      return request.auth != null
+        && request.auth.token.auth_time is int
+        && request.auth.token.auth_time > (request.time.toMillis() / 1000) - 300;
+    }
+
     match /invoices/{invoiceId} {
       allow read, create: if isAllowedUser();
+      allow update: if isAllowedUser() && (
+        (
+          resource.data.get('deletionPending', false) == false
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paid', 'due'])
+          && request.resource.data.paid >= resource.data.paid
+          && request.resource.data.paid <= resource.data.total
+          && request.resource.data.due == resource.data.total - request.resource.data.paid
+        )
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletionPending'])
+          && request.resource.data.get('deletionPending', false) == true
+          && recentlyAuthenticated()
+        )
+      );
+      allow delete: if isAllowedUser() && recentlyAuthenticated();
     }
 
     match /counters/{counterId} {
-      allow read: if isAllowedUser() && counterId == 'invoice';
+      allow read: if isAllowedUser() && counterId in ['invoice', 'distributor-order'];
       allow create: if isAllowedUser()
-        && counterId == 'invoice'
+        && counterId in ['invoice', 'distributor-order']
         && request.resource.data.keys().hasOnly(['value'])
         && request.resource.data.value == 1;
       allow update: if isAllowedUser()
-        && counterId == 'invoice'
+        && counterId in ['invoice', 'distributor-order']
         && request.resource.data.keys().hasOnly(['value'])
         && request.resource.data.value == resource.data.value + 1;
       allow delete: if false;
+    }
+
+    match /products/{productId} {
+      allow read: if isAllowedUser();
+      allow create: if isAllowedUser()
+        && request.resource.data.onHand is number
+        && request.resource.data.reserved == 0
+        && request.resource.data.onHand >= 0
+        && request.resource.data.keys().hasAll([
+          'name', 'code', 'category', 'mrp', 'purchasePrice', 'sellingPrice',
+          'hsn', 'gstRate', 'onHand', 'reserved', 'lowStockAt', 'createdAt', 'updatedAt'
+        ]);
+      allow update: if isAllowedUser()
+        && request.resource.data.onHand is number
+        && request.resource.data.reserved is number
+        && request.resource.data.onHand >= request.resource.data.reserved
+        && request.resource.data.reserved >= 0;
+      allow delete: if false;
+    }
+
+    match /businessContacts/{contactId} {
+      allow read, create, update: if isAllowedUser();
+      allow delete: if false;
+    }
+
+    match /distributorOrders/{orderId} {
+      allow read, create, update: if isAllowedUser();
+      allow delete: if false;
+    }
+
+    match /companyPurchases/{purchaseId} {
+      allow read, create, update: if isAllowedUser();
+      allow delete: if false;
+    }
+
+    match /stockMovements/{movementId} {
+      allow read, create: if isAllowedUser();
+      allow update, delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read, create: if isAllowedUser();
+      allow update: if false;
+      allow delete: if isAllowedUser()
+        && recentlyAuthenticated()
+        && resource.data.invoiceId is string
+        && (
+          !existsAfter(/databases/$(database)/documents/invoices/$(resource.data.invoiceId))
+          || (
+            exists(/databases/$(database)/documents/invoices/$(resource.data.invoiceId))
+            && get(/databases/$(database)/documents/invoices/$(resource.data.invoiceId)).data.get('deletionPending', false) == true
+          )
+        );
     }
   }
 }

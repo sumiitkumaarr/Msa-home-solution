@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   sendEmailVerification,
   signInWithEmailAndPassword,
   signOut,
@@ -10,9 +12,11 @@ import {
 import type { Unsubscribe } from "firebase/firestore";
 import { auth } from "./firebase";
 import { firebaseConfigError, firebaseReady } from "./firebase";
-import { listInvoices, saveInvoice, calculateTotal } from "./invoices";
+import { deleteInvoiceAndPayments, subscribeInvoices, saveInvoice, calculateTotal } from "./invoices";
 import { downloadInvoicePdf, shareInvoicePdf } from "./pdf";
 import type { Invoice, InvoiceItem } from "./types";
+
+const DistributorWorkspace = lazy(() => import("./DistributorWorkspace"));
 
 const allowedEmails = [
   "amiitkumar.it@gmail.com",
@@ -55,6 +59,11 @@ function App() {
   const [paid, setPaid] = useState("0");
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [workspace, setWorkspace] = useState<"invoices" | "business">("invoices");
+  const [invoiceToDelete, setInvoiceToDelete] = useState<(Invoice & { id: string }) | null>(null);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const [deletingInvoice, setDeletingInvoice] = useState(false);
 
   useEffect(() => onAuthStateChanged(auth, (nextUser) => {
     setUser(nextUser);
@@ -67,22 +76,17 @@ function App() {
       return;
     }
 
-    let active = true;
     setInvoiceLoading(true);
-    listInvoices()
-      .then((rows) => {
-        if (active) setInvoices(rows);
-      })
-      .catch((error: unknown) => {
-        if (active) setAuthError(getErrorMessage(error));
-      })
-      .finally(() => {
-        if (active) setInvoiceLoading(false);
-      });
-
-    const unsubscribe: Unsubscribe = () => {
-      active = false;
-    };
+    const unsubscribe: Unsubscribe = subscribeInvoices(
+      (rows) => {
+        setInvoices(rows);
+        setInvoiceLoading(false);
+      },
+      (error) => {
+        setAuthError(getErrorMessage(error));
+        setInvoiceLoading(false);
+      },
+    );
     return unsubscribe;
   }, [user]);
 
@@ -199,6 +203,47 @@ function App() {
     }
   }
 
+  function requestInvoiceDeletion(invoice: Invoice & { id: string }) {
+    const confirmed = window.confirm(
+      `Do you want to delete invoice #${invoice.invoiceNumber} for ${invoice.customerName}? Its linked payment history will also be deleted. This cannot be undone.`,
+    );
+    if (!confirmed) return;
+    setDeleteError("");
+    setDeletePassword("");
+    setInvoiceToDelete(invoice);
+  }
+
+  function cancelInvoiceDeletion() {
+    if (deletingInvoice) return;
+    setInvoiceToDelete(null);
+    setDeletePassword("");
+    setDeleteError("");
+  }
+
+  async function handleDeleteInvoice(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setDeleteError("");
+    if (!user?.email || !invoiceToDelete || !deletePassword) {
+      setDeleteError("Enter your signed-in account password to continue.");
+      return;
+    }
+
+    setDeletingInvoice(true);
+    try {
+      const credential = EmailAuthProvider.credential(user.email, deletePassword);
+      await reauthenticateWithCredential(user, credential);
+      await deleteInvoiceAndPayments(invoiceToDelete.id);
+      setInvoiceToDelete(null);
+      setDeletePassword("");
+      setAuthError("");
+    } catch (error) {
+      setDeleteError(getErrorMessage(error));
+      setDeletePassword("");
+    } finally {
+      setDeletingInvoice(false);
+    }
+  }
+
   if (!authReady) {
     return <main className="loading-screen">MSA Home Solutions</main>;
   }
@@ -286,12 +331,40 @@ function App() {
           <span>MSA <b>HOME SOLUTIONS</b></span>
         </a>
         <div className="account">
+          <div className="workspace-switch" aria-label="Application sections">
+            <button className={workspace === "invoices" ? "workspace-tab active" : "workspace-tab"} onClick={() => setWorkspace("invoices")}>Invoices</button>
+            <button className={workspace === "business" ? "workspace-tab active" : "workspace-tab"} onClick={() => setWorkspace("business")}>Business management</button>
+          </div>
           <span className="account-email">{user.email}</span>
           <button className="button button-quiet" onClick={() => void signOut(auth)}>Sign out</button>
         </div>
       </header>
 
-      <section className="page-content">
+      {workspace === "business" ? (
+        <section className="page-content">
+          <div className="page-heading">
+            <div>
+              <p className="eyebrow">MSA HOME SOLUTIONS</p>
+              <h1>Business management</h1>
+              <p className="muted">Manage customers, products, orders, stock, and collections.</p>
+            </div>
+          </div>
+          <Suspense fallback={<div className="empty-state">Loading business management…</div>}>
+            <DistributorWorkspace
+              userEmail={user.email ?? ""}
+              invoices={invoices}
+              onDeleteInvoice={requestInvoiceDeletion}
+              onInvoiceUpdated={(invoiceId, paidAmount, dueAmount) => {
+                setInvoices((current) => current.map((invoice) =>
+                  invoice.id === invoiceId
+                    ? { ...invoice, paid: paidAmount, due: dueAmount }
+                    : invoice,
+                ));
+              }}
+            />
+          </Suspense>
+        </section>
+      ) : <section className="page-content">
         <div className="page-heading">
           <div>
             <p className="eyebrow">YOUR BUSINESS AT A GLANCE</p>
@@ -348,6 +421,12 @@ function App() {
                   </div>
                   <div className="invoice-actions">
                     <button
+                      className="button button-outline invoice-action-button danger-action"
+                      onClick={() => requestInvoiceDeletion(invoice)}
+                    >
+                      Delete
+                    </button>
+                    <button
                       className="button button-outline invoice-action-button"
                       onClick={() => void handleShareInvoice(invoice)}
                     >
@@ -369,7 +448,7 @@ function App() {
             </div>
           )}
         </section>
-      </section>
+      </section>}
 
       {showForm && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
@@ -429,14 +508,58 @@ function App() {
           </section>
         </div>
       )}
+      {invoiceToDelete && (
+        <div className="modal-backdrop" role="presentation">
+          <section className="invoice-modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-title">
+            <div className="modal-heading">
+              <div>
+                <p className="eyebrow">CONFIRM DELETION</p>
+                <h2 id="delete-title">Delete invoice #{invoiceToDelete.invoiceNumber}?</h2>
+              </div>
+              <button
+                className="close-button"
+                disabled={deletingInvoice}
+                onClick={cancelInvoiceDeletion}
+                aria-label="Close"
+              >×</button>
+            </div>
+            <p className="modal-note">
+              Enter the password for <strong>{user?.email}</strong>. The invoice and its linked payment history will be permanently deleted. Sales orders and stock records are not affected.
+            </p>
+            <form onSubmit={handleDeleteInvoice}>
+              <label>
+                Account password
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={deletePassword}
+                  onChange={(event) => setDeletePassword(event.target.value)}
+                />
+              </label>
+              {deleteError && <p className="error-message">{deleteError}</p>}
+              <div className="modal-actions">
+                <button type="button" className="button button-quiet" disabled={deletingInvoice} onClick={cancelInvoiceDeletion}>Cancel</button>
+                <button className="button button-danger" disabled={deletingInvoice}>
+                  {deletingInvoice ? "Verifying and deleting…" : "Verify password & delete"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
 
 function getErrorMessage(error: unknown) {
   if (error instanceof Error) {
+    if ("code" in error && typeof error.code === "string" && ["auth/invalid-credential", "auth/wrong-password"].includes(error.code)) {
+      return "Incorrect account password. The invoice was not deleted.";
+    }
+
     if ("code" in error && error.code === "permission-denied") {
-      return "Firestore access denied. Publish the Firestore rules to the connected Firebase project and sign in with a verified approved account.";
+      return "Firestore access denied. Publish the latest Firestore rules and sign in with a verified approved account. Deletion also requires your current account password.";
     }
 
     switch (error.message) {

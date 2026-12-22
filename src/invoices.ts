@@ -2,10 +2,13 @@ import {
   collection,
   doc,
   getDocs,
+  onSnapshot,
   orderBy,
   query,
   runTransaction,
   Timestamp,
+  where,
+  writeBatch,
 } from "firebase/firestore";
 import { db } from "./firebase";
 import type { Invoice, InvoiceItem } from "./types";
@@ -28,6 +31,22 @@ export async function listInvoices() {
     id: invoiceDoc.id,
     ...invoiceDoc.data(),
   })) as (Invoice & { id: string })[];
+}
+
+export function subscribeInvoices(
+  onInvoices: (invoices: (Invoice & { id: string })[]) => void,
+  onError: (error: Error) => void,
+) {
+  const invoicesQuery = query(
+    collection(db, "invoices"),
+    orderBy("createdAt", "desc"),
+  );
+  return onSnapshot(invoicesQuery, (snapshot) => {
+    onInvoices(snapshot.docs.map((invoiceDoc) => ({
+      id: invoiceDoc.id,
+      ...invoiceDoc.data(),
+    })) as (Invoice & { id: string })[]);
+  }, onError);
 }
 
 export async function saveInvoice(input: {
@@ -61,4 +80,37 @@ export async function saveInvoice(input: {
   });
 
   return invoice;
+}
+
+export async function deleteInvoiceAndPayments(invoiceId: string) {
+  const invoiceRef = doc(db, "invoices", invoiceId);
+  const paymentsQuery = query(
+    collection(db, "payments"),
+    where("invoiceId", "==", invoiceId),
+  );
+
+  await runTransaction(db, async (transaction) => {
+    const invoiceSnapshot = await transaction.get(invoiceRef);
+    if (!invoiceSnapshot.exists()) throw new Error("This invoice has already been deleted.");
+    transaction.update(invoiceRef, { deletionPending: true });
+  });
+
+  const paymentSnapshot = await getDocs(paymentsQuery);
+  const payments = paymentSnapshot.docs;
+  const batchSize = 450;
+
+  if (payments.length === 0) {
+    const batch = writeBatch(db);
+    batch.delete(invoiceRef);
+    await batch.commit();
+    return;
+  }
+
+  for (let offset = 0; offset < payments.length; offset += batchSize) {
+    const batch = writeBatch(db);
+    const chunk = payments.slice(offset, offset + batchSize);
+    chunk.forEach((payment) => batch.delete(payment.ref));
+    if (offset + chunk.length === payments.length) batch.delete(invoiceRef);
+    await batch.commit();
+  }
 }
