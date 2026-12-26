@@ -12,7 +12,7 @@ import {
 import type { Unsubscribe } from "firebase/firestore";
 import { auth } from "./firebase";
 import { firebaseConfigError, firebaseReady } from "./firebase";
-import { deleteInvoiceAndPayments, subscribeInvoices, saveInvoice, calculateTotal } from "./invoices";
+import { deleteInvoiceAndPayments, subscribeInvoices, saveInvoice, updateInvoice, calculateTotal } from "./invoices";
 import { downloadInvoicePdf, shareInvoicePdf } from "./pdf";
 import type { Invoice, InvoiceItem } from "./types";
 
@@ -24,13 +24,14 @@ const allowedEmails = [
 ];
 
 const emptyItem = (): InvoiceItem => ({ description: "", quantity: 1, rate: 0 });
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
 
 function formatCurrency(value: number) {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(value);
+  return currencyFormatter.format(value);
 }
 
 function formatDate(timestamp: Invoice["createdAt"]) {
@@ -53,6 +54,7 @@ function App() {
   const [invoices, setInvoices] = useState<(Invoice & { id: string })[]>([]);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [showForm, setShowForm] = useState(false);
+  const [editingInvoice, setEditingInvoice] = useState<(Invoice & { id: string }) | null>(null);
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [items, setItems] = useState<InvoiceItem[]>([emptyItem()]);
@@ -138,6 +140,23 @@ function App() {
     );
   }
 
+  function openInvoiceForm(invoice?: Invoice & { id: string }) {
+    setFormError("");
+    setEditingInvoice(invoice ?? null);
+    setCustomerName(invoice?.customerName ?? "");
+    setCustomerPhone(invoice?.customerPhone ?? "");
+    setItems(invoice ? invoice.items.map((item) => ({ ...item })) : [emptyItem()]);
+    setPaid(String(invoice?.paid ?? 0));
+    setShowForm(true);
+  }
+
+  function closeInvoiceForm() {
+    if (saving) return;
+    setShowForm(false);
+    setEditingInvoice(null);
+    setFormError("");
+  }
+
   async function handleSaveInvoice(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError("");
@@ -149,24 +168,30 @@ function App() {
       return;
     }
     if (numericPaid < 0 || numericPaid > total) {
-      setFormError("Paid amount total se kam ya barabar hona chahiye.");
+      setFormError(editingInvoice
+        ? "Invoice total must be at least the amount already paid."
+        : "Paid amount cannot be negative or greater than the invoice total.");
       return;
     }
 
     setSaving(true);
     try {
-      const invoice = await saveInvoice({
+      const invoiceInput = {
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
         items: validItems.map((item) => ({
           ...item,
           description: item.description.trim(),
         })),
-        paid: numericPaid,
-        createdBy: user.email,
-      });
-      setInvoices((current) => [invoice, ...current]);
+      };
+      const invoice = editingInvoice
+        ? await updateInvoice(editingInvoice.id, invoiceInput)
+        : await saveInvoice({ ...invoiceInput, paid: numericPaid, createdBy: user.email });
+      setInvoices((current) => editingInvoice
+        ? current.map((entry) => entry.id === invoice.id ? invoice : entry)
+        : [invoice, ...current]);
       setShowForm(false);
+      setEditingInvoice(null);
       setCustomerName("");
       setCustomerPhone("");
       setItems([emptyItem()]);
@@ -373,10 +398,7 @@ function App() {
           </div>
           <button
             className="button button-primary"
-            onClick={() => {
-              setFormError("");
-              setShowForm(true);
-            }}
+            onClick={() => openInvoiceForm()}
           >
             <span className="plus">+</span> New invoice
           </button>
@@ -404,7 +426,7 @@ function App() {
               <div className="empty-icon">▤</div>
               <h3>No invoices yet</h3>
               <p>Your saved bills will show up here.</p>
-              <button className="button button-outline" onClick={() => setShowForm(true)}>Create your first invoice</button>
+              <button className="button button-outline" onClick={() => openInvoiceForm()}>Create your first invoice</button>
             </div>
           ) : (
             <div className="invoice-list">
@@ -420,6 +442,12 @@ function App() {
                     <span>{invoice.due > 0 ? `${formatCurrency(invoice.due)} due` : "Paid"}</span>
                   </div>
                   <div className="invoice-actions">
+                    <button
+                      className="button button-outline invoice-action-button"
+                      onClick={() => openInvoiceForm(invoice)}
+                    >
+                      Edit
+                    </button>
                     <button
                       className="button button-outline invoice-action-button danger-action"
                       onClick={() => requestInvoiceDeletion(invoice)}
@@ -452,17 +480,21 @@ function App() {
 
       {showForm && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !saving) setShowForm(false);
+          if (event.target === event.currentTarget) closeInvoiceForm();
         }}>
           <section className="invoice-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <div className="modal-heading">
               <div>
                 <p className="eyebrow">MSA HOME SOLUTIONS</p>
-                <h2 id="modal-title">Create invoice</h2>
+                <h2 id="modal-title">{editingInvoice ? `Edit invoice #${editingInvoice.invoiceNumber}` : "Create invoice"}</h2>
               </div>
-              <button className="close-button" onClick={() => setShowForm(false)} aria-label="Close">×</button>
+              <button className="close-button" disabled={saving} onClick={closeInvoiceForm} aria-label="Close">×</button>
             </div>
-            <p className="modal-note">Invoice number and current date/time will be added when you save.</p>
+            <p className="modal-note">
+              {editingInvoice
+                ? "Update the customer or item details. Invoice number and payment history stay unchanged."
+                : "Invoice number and current date/time will be added when you save."}
+            </p>
             <form onSubmit={handleSaveInvoice}>
               <div className="customer-fields">
                 <label>
@@ -485,10 +517,10 @@ function App() {
                 </div>
                 {items.map((item, index) => (
                   <div className="item-grid item-entry" key={index}>
-                    <input aria-label="Item description" value={item.description} onChange={(event) => updateItem(index, { description: event.target.value })} placeholder="Product or service" required />
-                    <input aria-label="Quantity" type="number" min="1" step="1" value={item.quantity} onChange={(event) => updateItem(index, { quantity: Number(event.target.value) })} required />
-                    <input aria-label="Rate including GST" type="number" min="0" step="0.01" value={item.rate || ""} onChange={(event) => updateItem(index, { rate: Number(event.target.value) })} placeholder="0.00" required />
-                    <strong>{formatCurrency(item.quantity * item.rate)}</strong>
+                    <label className="item-field item-description"><span className="mobile-field-label">Description</span><input aria-label="Item description" value={item.description} onChange={(event) => updateItem(index, { description: event.target.value })} placeholder="Product or service" required /></label>
+                    <label className="item-field"><span className="mobile-field-label">Qty</span><input aria-label="Quantity" type="number" min="1" step="1" value={item.quantity} onChange={(event) => updateItem(index, { quantity: Number(event.target.value) })} required /></label>
+                    <label className="item-field"><span className="mobile-field-label">Rate (incl. GST)</span><input aria-label="Rate including GST" type="number" min="0" step="0.01" value={item.rate || ""} onChange={(event) => updateItem(index, { rate: Number(event.target.value) })} placeholder="0.00" required /></label>
+                    <strong className="item-amount">{formatCurrency(item.quantity * item.rate)}</strong>
                     <button type="button" className="remove-item" disabled={items.length === 1} aria-label="Remove item" onClick={() => setItems((current) => current.filter((_, itemIndex) => itemIndex !== index))}>×</button>
                   </div>
                 ))}
@@ -496,13 +528,15 @@ function App() {
 
               <div className="totals-box">
                 <div><span>Total</span><strong>{formatCurrency(total)}</strong></div>
-                <label>Paid amount <input type="number" min="0" max={total} step="0.01" value={paid} onChange={(event) => setPaid(event.target.value)} /></label>
-                <div className="due-total"><span>Balance due</span><strong>{formatCurrency(Math.max(0, total - numericPaid))}</strong></div>
+                {editingInvoice
+                  ? <div><span>Paid to date</span><strong>{formatCurrency(editingInvoice.paid)}</strong></div>
+                  : <label>Paid amount <input type="number" min="0" max={total} step="0.01" value={paid} onChange={(event) => setPaid(event.target.value)} /></label>}
+                <div className="due-total"><span>Balance due</span><strong>{formatCurrency(Math.max(0, total - (editingInvoice?.paid ?? numericPaid)))}</strong></div>
               </div>
               {formError && <p className="error-message">{formError}</p>}
               <div className="modal-actions">
-                <button type="button" className="button button-quiet" disabled={saving} onClick={() => setShowForm(false)}>Cancel</button>
-                <button className="button button-primary" disabled={saving}>{saving ? "Saving invoice…" : "Save & download PDF"}</button>
+                <button type="button" className="button button-quiet" disabled={saving} onClick={closeInvoiceForm}>Cancel</button>
+                <button className="button button-primary" disabled={saving}>{saving ? "Saving invoice…" : editingInvoice ? "Save changes & download PDF" : "Save & download PDF"}</button>
               </div>
             </form>
           </section>

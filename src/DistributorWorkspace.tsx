@@ -34,6 +34,11 @@ import {
 
 type Panel = "overview" | "sales" | "products" | "contacts" | "purchases" | "orders" | "stock" | "payments";
 type ContactKind = BusinessContact["kind"];
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
 
 const emptyProduct = () => ({
   name: "",
@@ -69,11 +74,7 @@ const todayLocal = () => {
 };
 
 function money(amount: number) {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return currencyFormatter.format(amount);
 }
 
 function errorText(error: unknown) {

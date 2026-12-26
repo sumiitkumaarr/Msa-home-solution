@@ -29,6 +29,7 @@ Only `amiitkumar.it@gmail.com` and `sumiitkumar.it@gmail.com` can use the app. E
 - A saved invoice and its counter update are committed together; the invoice stores a Firestore timestamp.
 - Use **Download PDF** on a saved invoice to create a printable A4 invoice matching the supplied MSA Home Solutions bill layout.
 - Use **Share PDF** on a saved invoice to share the PDF through the device share sheet (choose WhatsApp). Browsers without PDF sharing support download the PDF and open WhatsApp with a prepared message; attach the downloaded PDF manually.
+- Use **Edit** on a saved invoice to update its customer details or items. Invoice number, creation date, and recorded payments stay unchanged; the outstanding balance is recalculated, and the edited invoice PDF is downloaded.
 - The PDF includes the date and time; amounts are calculated from quantity × inclusive-GST rate, with paid and due totals.
 
 Do not commit `.env.local`. Firebase web configuration is intended for client apps, but access to invoice data is protected by the deployed Firestore rules.

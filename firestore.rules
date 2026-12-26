@@ -22,10 +22,25 @@ service cloud.firestore {
       allow update: if isAllowedUser() && (
         (
           resource.data.get('deletionPending', false) == false
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paid', 'due'])
-          && request.resource.data.paid >= resource.data.paid
-          && request.resource.data.paid <= resource.data.total
-          && request.resource.data.due == resource.data.total - request.resource.data.paid
+          && (
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paid', 'due'])
+              && request.resource.data.paid >= resource.data.paid
+              && request.resource.data.paid <= resource.data.total
+              && request.resource.data.due == resource.data.total - request.resource.data.paid
+            )
+            || (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'customerName', 'customerPhone', 'items', 'total', 'due'
+              ])
+              && request.resource.data.paid == resource.data.paid
+              && request.resource.data.invoiceNumber == resource.data.invoiceNumber
+              && request.resource.data.createdAt == resource.data.createdAt
+              && request.resource.data.createdBy == resource.data.createdBy
+              && request.resource.data.total >= request.resource.data.paid
+              && request.resource.data.due == request.resource.data.total - request.resource.data.paid
+            )
+          )
         )
         || (
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletionPending'])

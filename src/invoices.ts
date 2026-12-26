@@ -82,6 +82,42 @@ export async function saveInvoice(input: {
   return invoice;
 }
 
+export async function updateInvoice(invoiceId: string, input: {
+  customerName: string;
+  customerPhone: string;
+  items: InvoiceItem[];
+}) {
+  const invoiceRef = doc(db, "invoices", invoiceId);
+  const total = calculateTotal(input.items);
+
+  return runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(invoiceRef);
+    if (!snapshot.exists()) throw new Error("This invoice no longer exists.");
+    const current = snapshot.data() as Invoice;
+    if (snapshot.data().deletionPending === true) {
+      throw new Error("This invoice is being deleted and cannot be edited.");
+    }
+    if (total < current.paid) {
+      throw new Error("Invoice total cannot be less than the amount already paid.");
+    }
+
+    const updated = {
+      ...current,
+      ...input,
+      total,
+      due: total - current.paid,
+    };
+    transaction.update(invoiceRef, {
+      customerName: updated.customerName,
+      customerPhone: updated.customerPhone,
+      items: updated.items,
+      total: updated.total,
+      due: updated.due,
+    });
+    return { ...updated, id: invoiceId };
+  });
+}
+
 export async function deleteInvoiceAndPayments(invoiceId: string) {
   const invoiceRef = doc(db, "invoices", invoiceId);
   const paymentsQuery = query(
